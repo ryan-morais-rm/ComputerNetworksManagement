@@ -1,0 +1,126 @@
+services:
+  # ================= NÓ C1: ZABBIX (192.168.10.10) =================
+  zabbix-db:
+    image: postgres:16-alpine
+    container_name: c1-zabbix-db
+    environment:
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix_password
+      POSTGRES_DB: zabbix
+    volumes:
+      - zbx_db:/var/lib/postgresql/data
+    networks:
+      rede-lab:
+        ipv4_address: 192.168.10.11
+
+  c1-server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.0-latest
+    container_name: c1-zabbix-server
+    depends_on:
+      - zabbix-db
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix_password
+      POSTGRES_DB: zabbix
+      ZBX_STARTHTTPPOLLERS: 5
+    networks:
+      rede-lab:
+        ipv4_address: 192.168.10.10
+
+  c1-web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0-latest
+    container_name: c1-zabbix-web
+    depends_on:
+      - c1-server
+    network_mode: "service:c1-server"
+    environment:
+      ZBX_SERVER_HOST: 127.0.0.1
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix_password
+      POSTGRES_DB: zabbix
+      PHP_TZ: America/Recife
+
+  # ================= NÓ C2: WEB / API / FILEBEAT (192.168.10.20) =================
+  c2-nginx:
+    image: nginx:alpine
+    container_name: c2-nginx
+    command: /bin/sh -c "rm -f /var/log/nginx/access.log /var/log/nginx/error.log && touch /var/log/nginx/access.log /var/log/nginx/error.log && exec nginx -g 'daemon off;'"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/index.html:/usr/share/nginx/html/index.html:ro
+      - nginx_logs:/var/log/nginx
+    networks:
+      rede-lab:
+        ipv4_address: 192.168.10.20
+
+  c2-api:
+    image: python:3.11-slim
+    container_name: c2-api
+    depends_on:
+      - c2-nginx
+    network_mode: "service:c2-nginx"
+    command: /bin/sh -c "pip install --no-cache-dir -q flask && python /app/app.py"
+    volumes:
+      - ./api:/app:ro
+
+  c2-filebeat:
+    image: docker.elastic.co/beats/filebeat:${STACK_VERSION}
+    container_name: c2-filebeat
+    user: root
+    depends_on:
+      - c2-nginx
+      - logstash
+    network_mode: "service:c2-nginx"
+    command: filebeat -e -strict.perms=false
+    volumes:
+      - ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - nginx_logs:/var/log/nginx:ro
+
+  # ================= NÓ C3: ELASTIC STACK (192.168.10.30) =================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION}
+    container_name: c3-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    networks:
+      rede-lab:
+        ipv4_address: 192.168.10.30
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${STACK_VERSION}
+    container_name: c3-kibana
+    depends_on:
+      - elasticsearch
+    network_mode: "service:elasticsearch"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://127.0.0.1:9200
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:${STACK_VERSION}
+    container_name: c3-logstash
+    depends_on:
+      - elasticsearch
+    network_mode: "service:elasticsearch"
+    environment:
+      - LS_JAVA_OPTS=-Xms512m -Xmx512m
+    volumes:
+      - ./pipeline:/usr/share/logstash/pipeline:ro
+
+volumes:
+  esdata:
+  nginx_logs:
+  zbx_db:
+
+networks:
+  rede-lab:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 192.168.10.0/24
+          gateway: 192.168.10.1
